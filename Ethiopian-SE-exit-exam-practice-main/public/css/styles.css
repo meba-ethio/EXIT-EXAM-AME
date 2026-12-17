@@ -2348,3 +2348,27 @@ button,input,select,textarea{max-width:100%;font:inherit}
 .screenshot-deterrent-notice[hidden]{display:none}
 body.in-exam .exam-screen{-webkit-user-select:none;user-select:none}
 @media print{body.in-exam #app{display:none!important}body.in-exam:after{content:"Printing is disabled during the exam.";display:block;padding:3rem;font: bold 20px sans-serif}}
+
+
+/* Final responsive safeguards */
+html, body { width: 100%; min-width: 0; }
+body { overflow-x: clip; }
+#app { width: 100%; min-width: 0; }
+button, a, input, select, textarea { touch-action: manipulation; }
+@media (max-width: 768px) {
+  .home-layout, .home-main, .studio-main, .landing-content { width: 100%; min-width: 0; }
+  .landing-topbar { width: 100%; }
+  .landing-hero, .landing-feature-grid, .landing-price-grid { min-width: 0; }
+  .national-body { display: block; width: 100%; min-width: 0; }
+  .national-main { padding-left: clamp(10px, 3vw, 20px); padding-right: clamp(10px, 3vw, 20px); }
+  .admin, .admin-content, .admin-grid, .analytics-grid { width: 100%; max-width: 100%; min-width: 0; }
+  table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+}
+@media (max-width: 420px) {
+  .landing-price-grid { grid-template-columns: minmax(0, 1fr); }
+  .landing-hero h1 { overflow-wrap: anywhere; }
+  .national-header-left, .national-header-right { min-width: 0; }
+  .national-header-right { flex-wrap: wrap; }
+  .exam-footer, .national-footer { flex-wrap: wrap; }
+  .exam-footer button, .national-footer button { min-width: 0; flex: 1 1 42%; }
+}

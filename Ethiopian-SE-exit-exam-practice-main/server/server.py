@@ -40,31 +40,33 @@ def exam_asset_path(exam, kind="questions"):
     return ROOT / rel
 
 
-def _read_deep_file(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    mtime = path.stat().st_mtime
-    return mtime, data
+def _read_deep_file(path: Path, cache_key: str) -> dict:
+    # Check the file metadata BEFORE reading/parsing. The previous implementation
+    # parsed every explanation JSON on every health check, even when cached.
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        return {}
+    cached = _deep_cache.get(cache_key)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    _deep_cache[cache_key] = (mtime, data)
+    return data
 
 
 def load_deep(exam_id: str = "2015") -> dict:
     for exam in load_catalog().get("exams", []):
-        if exam["id"] == exam_id:
+        if exam.get("id") == exam_id:
             path = exam_asset_path(exam, "deep")
-            if path.exists():
-                mtime, data = _read_deep_file(path)
-                cached = _deep_cache.get(exam_id)
-                if cached and cached[0] == mtime:
-                    return cached[1]
-                _deep_cache[exam_id] = (mtime, data)
-                return data
+            if path.is_file():
+                return _read_deep_file(path, exam_id)
     legacy = ROOT / "data" / "deep_explanations.json"
-    if legacy.exists():
-        mtime, data = _read_deep_file(legacy)
-        cached = _deep_cache.get(exam_id)
-        if cached and cached[0] == mtime:
-            return cached[1]
-        _deep_cache[exam_id] = (mtime, data)
-        return data
+    if legacy.is_file():
+        return _read_deep_file(legacy, exam_id)
     return {}
 
 
@@ -473,9 +475,15 @@ class Handler(SimpleHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
+class PracticeHTTPServer(ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
+
+
 def main():
     catalog = load_catalog()
-    with ThreadingTCPServer(("", PORT), Handler) as httpd:
+    with PracticeHTTPServer(("", PORT), Handler) as httpd:
         print(f"Practice app: http://localhost:{PORT}")
         print(f"Admin page: /admin   (login: {paywall.ADMIN_EMAIL or "ADMIN_EMAIL not set"})", flush=True)
         for e in catalog.get("exams", []):
