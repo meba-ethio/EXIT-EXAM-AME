@@ -142,7 +142,7 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Access-Token, X-Admin-Code")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Access-Token, X-Admin-Code, X-Device-Id")
         if self.path.endswith(".json"):
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         super().end_headers()
@@ -165,7 +165,7 @@ class Handler(SimpleHTTPRequestHandler):
         return bool(user) and paywall.status(user["email"]) == "approved"
 
     def _user(self):
-        return auth.user_for(self.headers.get("X-Access-Token"))
+        return auth.user_for(self.headers.get("X-Access-Token"), self.headers.get("X-Device-Id"))
 
     def do_POST(self):
         try:
@@ -281,6 +281,15 @@ class Handler(SimpleHTTPRequestHandler):
                 else:
                     CATALOG.write_text(json.dumps({"exams": [e for e in catalog.get("exams", []) if not e.get("storagePath")]}, ensure_ascii=False, indent=2), encoding="utf-8")
                 return self._send({"ok": True, "count": data["total"]})
+            if self.path == "/api/admin/students/create":
+                email = auth.admin_create(payload)
+                if payload.get("grantAccess", True):
+                    paywall.grant_access(email, str(payload.get("name", "Student")).strip()[:80])
+                append_activity("registration", f"Admin created student: {str(payload.get('name','Student'))[:80]}", email)
+                return self._send({"ok": True, "email": email})
+            if self.path == "/api/admin/students/reset-device":
+                ok = auth.reset_device(auth._email(payload))
+                return self._send({"ok": True}) if ok else self._send({"error": "email አልተገኘም"}, 404)
             if self.path == "/api/admin/reset-code":
                 if not paywall.is_admin(self.headers.get("X-Admin-Code")):
                     return self._send({"error": "login"}, 401)
@@ -485,7 +494,7 @@ def main():
     catalog = load_catalog()
     with PracticeHTTPServer(("", PORT), Handler) as httpd:
         print(f"Practice app: http://localhost:{PORT}")
-        print(f"Admin page: /admin   (login: {paywall.ADMIN_EMAIL or "ADMIN_EMAIL not set"})", flush=True)
+        print("Admin page: /admin   (login: %s)" % (paywall.ADMIN_EMAIL or "ADMIN_EMAIL not set"), flush=True)
         for e in catalog.get("exams", []):
             print(f"  - {e['id']}: {e['title']} ({len(load_deep(e['id']))} deep explanations)")
         httpd.serve_forever()

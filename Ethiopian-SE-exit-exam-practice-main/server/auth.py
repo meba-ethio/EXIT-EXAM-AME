@@ -2,10 +2,12 @@
 import hashlib, hmac, os, re, secrets, smtplib, threading, time
 from email.message import EmailMessage
 import json
-from paywall import STORE
+from paywall import STORE, ADMIN_EMAIL
 
 DB = STORE / "users.json"
 LOCK = threading.RLock()
+# Set REQUIRE_EMAIL_VERIFICATION=1 on the server to bring back the emailed 6-digit code.
+REQUIRE_VERIFY = os.environ.get("REQUIRE_EMAIL_VERIFICATION", "").strip().lower() in ("1", "true", "yes")
 
 def _read():
     return json.loads(DB.read_text(encoding="utf-8")) if DB.exists() else {}
@@ -33,11 +35,37 @@ def _session(u):
     u["sessions"] = [_sha(token)]  # one device: a new login ends the old one
     return token
 
-def user_for(token):
+def _device_hash(device):
+    device = str(device or "").strip()
+    if not 16 <= len(device) <= 100:
+        raise ValueError("መሣሪያዎን መለየት አልተቻለም። ገጹን Refresh አድርገው ይሞክሩ።")
+    return _sha("device:" + device)
+
+def _check_device(u, device):
+    """Bind an account to the first device used; reject every other device."""
+    h = _device_hash(device)
+    if u.get("deviceHash") and not hmac.compare_digest(u["deviceHash"], h):
+        raise ValueError("ይህ አካውንት በሌላ መሣሪያ ተመዝግቧል። በተመዘገቡበት መሣሪያ ብቻ ይግቡ። መሣሪያ ከቀየሩ Adminን ያነጋግሩ።")
+    u["deviceHash"] = h
+
+def reset_device(email):
+    with LOCK:
+        users = _read(); u = users.get(email)
+        if not u: return False
+        u.pop("deviceHash", None); u["sessions"] = []
+        _write(users)
+    return True
+
+def user_for(token, device=None):
     if token:
         h = _sha(token)
         for email, u in _read().items():
             if h in u.get("sessions", []):
+                if u.get("deviceHash"):
+                    try:
+                        if not hmac.compare_digest(u["deviceHash"], _device_hash(device)): return None
+                    except ValueError:
+                        return None
                 return {"email": email, "name": u["name"], "role": "student"}
     return None
 
@@ -48,6 +76,8 @@ def register(p):
     email, name = _email(p), str(p.get("name", "")).strip()[:80]
     if not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise ValueError("ስም እና ትክክለኛ email ያስገቡ")
+    if email == ADMIN_EMAIL:
+        raise ValueError("ይህ email በStudent መመዝገብ አይቻልም")
     if p.get("se") != "yes":
         raise ValueError("ለ Software Engineering ተማሪዎች ብቻ ነው")
     with LOCK:
@@ -56,6 +86,12 @@ def register(p):
             raise ValueError("ይህ email ተመዝግቧል፣ Login ያድርጉ")
         u = users[email] = {"name": name, "role": "student", "department": str(p.get("department") or "Software Engineering").strip()[:100], "createdAt": time.time(), "emailVerified": False}
         _set_password(u, str(p.get("password", "")))
+        _check_device(u, p.get("deviceId"))
+        if not REQUIRE_VERIFY:
+            u["emailVerified"] = True
+            token = _session(u)
+            _write(users)
+            return {"token": token}
         code = f"{secrets.randbelow(10**6):06d}"
         u["verification"] = {"code": _sha(code), "expires": time.time() + 15 * 60, "tries": 0, "sent": time.time()}
         _write(users)
@@ -68,7 +104,25 @@ def register(p):
         raise ValueError("Email verification code መላክ አልተቻለም። Admin SMTP_USER እና SMTP_PASS እንዲያስተካክል ያሳውቁ።")
     return {"verificationRequired": True, "email": email, "message": "6-digit verification code ወደ emailዎ ተልኳል። Inbox/Spam ይመልከቱ።"}
 
+def admin_create(p):
+    """Admin creates a ready-to-use student account (no email verification needed)."""
+    email, name = _email(p), str(p.get("name", "")).strip()[:80]
+    if not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise ValueError("ስም እና ትክክለኛ email ያስገቡ")
+    if email == ADMIN_EMAIL:
+        raise ValueError("ይህ email የAdmin ነው")
+    with LOCK:
+        users = _read()
+        if email in users:
+            raise ValueError("ይህ email አስቀድሞ ተመዝግቧል")
+        u = users[email] = {"name": name, "role": "student", "department": str(p.get("department") or "Software Engineering").strip()[:100], "createdAt": time.time(), "emailVerified": True, "createdByAdmin": True}
+        _set_password(u, str(p.get("password", "")))
+        _write(users)
+    return email
+
 def login(p):
+    if _email(p) == ADMIN_EMAIL:
+        raise ValueError("Email ወይም password ተሳስቷል")  # admin must use /admin login only
     with LOCK:
         users = _read()
         u = users.get(_email(p))
@@ -83,6 +137,7 @@ def login(p):
             raise ValueError("Email ወይም password ተሳስቷል")
         if not u.get("emailVerified", True):
             raise ValueError("Email አልተረጋገጠም። በEmail የተላከውን 6-digit code ያስገቡ።")
+        _check_device(u, p.get("deviceId"))
         u["fails"] = 0
         token = _session(u)
         _write(users)
@@ -97,6 +152,7 @@ def verify_email(p):
         if not hmac.compare_digest(v.get("code", ""), _sha(code)):
             v["tries"] = v.get("tries", 0) + 1; _write(users)
             raise ValueError("Verification code ተሳስቷል።")
+        _check_device(u, p.get("deviceId"))
         u["emailVerified"] = True; u.pop("verification", None)
         token = _session(u); _write(users)
     return token
@@ -201,6 +257,7 @@ def reset(p):
             r["tries"] += 1
             _write(users)
             raise ValueError("Code ተሳስቷል")
+        _check_device(u, p.get("deviceId"))
         _set_password(u, str(p.get("password", "")))
         u.pop("reset")
         u.update(sessions=[], fails=0, locked_until=0)
